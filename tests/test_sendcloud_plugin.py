@@ -1,0 +1,166 @@
+import json
+from types import SimpleNamespace
+
+import httpx
+import pytest
+
+from app.plugins.sendcloud.address import split_address
+from app.plugins.sendcloud.client import SendcloudAPIError, SendcloudClient, sign
+from app.plugins.sendcloud.config import SendcloudConfig
+from app.plugins.sendcloud.errors import SendcloudNotConfiguredError, SendcloudParcelError
+from app.plugins.sendcloud.models import SendcloudParcelORM
+from app.plugins.sendcloud.service import ParcelService, parcel_payload
+from app.plugins.sendcloud.webhooks import SendcloudWebhookHandler
+
+CONFIG = SendcloudConfig(public_key="pub", secret_key="sec", shipping_method_id=8, sender_address_id=3)
+
+
+def _order(**kw):
+    base = dict(id=5, order_number="ZS-5", status="processing", delivery_method="shipping", shipping_name="Mario Rossi",
+                shipping_address="Via Roma 12/A", shipping_city="Milano", shipping_postal_code="20100", shipping_country="it",
+                shipping_phone="123", shipping_email="m@x.it", total_weight=0.0)
+    base.update(kw)
+    return SimpleNamespace(**base)
+
+
+class FakeParcels:
+    def __init__(self):
+        self.rows = {}
+    def for_order(self, oid): return self.rows.get(oid)
+    def by_parcel_id(self, pid): return next((p for p in self.rows.values() if p.parcel_id == pid), None)
+    def add(self, p): self.rows[p.order_id] = p; return p
+    def delete(self, p): self.rows.pop(p.order_id, None)
+    def commit(self): pass
+
+
+class FakeOrders:
+    def __init__(self): self.calls = []
+    def update_status(self, oid, status, user=None): self.calls.append((oid, status))
+
+
+PARCEL = {"id": 99, "tracking_number": "TRK1", "tracking_url": "https://t.sendcloud.sc/x", "carrier": {"code": "brt"},
+          "label": {"label_printer": "https://panel.sendcloud.sc/l.pdf"}, "status": {"id": 1000, "message": "Ready to send"}}
+
+
+def _client(handler):
+    return SendcloudClient(CONFIG, transport=httpx.MockTransport(handler))
+
+
+@pytest.mark.parametrize("line,expected", [
+    ("Via Roma 12/A", ("Via Roma", "12/A")), ("Via Roma, 12", ("Via Roma", "12")),
+    ("12 Baker Street", ("Baker Street", "12")), ("Piazza Duomo", ("Piazza Duomo", "")), ("", ("", "")),
+])
+def test_split_address(line, expected):
+    assert split_address(line) == expected
+
+
+def test_payload_has_minimum_weight_house_number_and_shipment():
+    p = parcel_payload(_order(), CONFIG)
+    assert p["weight"] == "0.001" and p["house_number"] == "12/A" and p["country"] == "IT"
+    assert p["shipment"] == {"id": 8} and p["sender_address"] == 3 and p["request_label"] is True
+
+
+def test_signature_roundtrip():
+    c = SendcloudClient(CONFIG)
+    assert c.valid_signature(b"{}", sign(b"{}", "sec"))
+    assert not c.valid_signature(b"{}", sign(b"{}", "other"))
+    assert not c.valid_signature(b"{}", None)
+
+
+def test_label_download_refuses_foreign_hosts():
+    with pytest.raises(SendcloudAPIError):
+        _client(lambda r: httpx.Response(200)).download_label("https://evil.example/l.pdf")
+    with pytest.raises(SendcloudAPIError):
+        _client(lambda r: httpx.Response(200)).download_label("http://panel.sendcloud.sc/l.pdf")
+
+
+def _service(handler, orders=None, order=None, config=CONFIG):
+    parcels = FakeParcels()
+    return ParcelService(_client(handler), config, parcels, lambda oid: order or _order(), orders=orders), parcels
+
+
+def test_create_label_stores_tracking_and_marks_shipped_once():
+    seen = []
+    def handler(req):
+        seen.append(json.loads(req.content))
+        return httpx.Response(200, json={"parcel": PARCEL})
+    orders = FakeOrders()
+    service, parcels = _service(handler, orders)
+    first = service.create_label(5)
+    again = service.create_label(5)
+    assert first is again and len(seen) == 1
+    assert (first.tracking_number, first.carrier, first.parcel_id) == ("TRK1", "brt", 99)
+    assert orders.calls == [(5, "shipped")]
+
+
+def test_create_label_needs_configuration_and_a_courier_order():
+    service, _ = _service(lambda r: httpx.Response(200, json={"parcel": PARCEL}), config=SendcloudConfig("p", "s"))
+    with pytest.raises(SendcloudNotConfiguredError):
+        service.create_label(5)
+    service, _ = _service(lambda r: httpx.Response(200), order=_order(delivery_method="store_pickup"))
+    with pytest.raises(SendcloudParcelError):
+        service.create_label(5)
+    service, _ = _service(lambda r: httpx.Response(200), order=_order(shipping_city=""))
+    with pytest.raises(SendcloudParcelError, match="city"):
+        service.create_label(5)
+
+
+def test_sendcloud_error_is_reported_without_storing_a_parcel():
+    service, parcels = _service(lambda r: httpx.Response(400, json={"error": {"message": "Invalid postal code"}}))
+    with pytest.raises(SendcloudParcelError, match="Invalid postal code"):
+        service.create_label(5)
+    assert parcels.rows == {}
+
+
+def _webhook(orders=None, status="shipped"):
+    handler_http = lambda r: httpx.Response(200, json={"parcel": PARCEL})
+    service, parcels = _service(handler_http, orders)
+    service.create_label(5)
+    return SendcloudWebhookHandler(_client(handler_http), parcels, service, orders=orders, order_status=lambda oid: status), parcels
+
+
+def _payload(status_id):
+    return {"action": "parcel_status_changed", "parcel": {"id": 99, "status": {"id": status_id, "message": "x"}}}
+
+
+def test_webhook_rejects_bad_signature_and_ignores_unknown_parcels():
+    h, _ = _webhook()
+    assert h.handle(b"{}", "bad", _payload(1)) == "invalid"
+    body = b"{}"
+    assert h.handle(body, sign(body, "sec"), {"action": "other"}) == "ignored"
+    assert h.handle(body, sign(body, "sec"), {"action": "parcel_status_changed", "parcel": {"id": 1}}) == "ignored"
+
+
+def test_delivery_completes_a_shipped_order_only():
+    orders = FakeOrders()
+    h, parcels = _webhook(orders)
+    orders.calls.clear()
+    body = b"{}"
+    assert h.handle(body, sign(body, "sec"), _payload(11)) == "updated"
+    assert orders.calls == [(5, "completed")]
+    assert parcels.rows[5].status_id == 11
+    other = FakeOrders()
+    h2, _ = _webhook(other, status="cancelled")
+    other.calls.clear()
+    h2.handle(body, sign(body, "sec"), _payload(11))
+    assert other.calls == []
+
+
+@pytest.mark.parametrize("code", ["it", "de", "es", "fr"])
+def test_every_visible_string_is_translated(code):
+    import re
+    from pathlib import Path
+    root = Path(__file__).resolve().parent.parent
+    found = set(re.findall(r'N_\("((?:[^"\\]|\\.)*)"\)', (root / "plugin.py").read_text(encoding="utf-8")))
+    for name in ("service.py", "client.py"):
+        found |= set(re.findall(r'(?:Error|Violation)\(\s*"((?:[^"\\]|\\.)*)"[,)]', (root / name).read_text(encoding="utf-8")))
+    catalog = json.loads((root / "locales" / f"{code}.json").read_text(encoding="utf-8"))
+    assert not sorted(s for s in found if s not in catalog)
+
+
+def test_tracking_hook_and_overlay_are_declared():
+    from app.plugins.sendcloud.plugin import SendcloudPlugin
+    plugin = SendcloudPlugin()
+    assert plugin.get_backoffice_overlays()[0]["permission"] == "orders:manage"
+    from app.core.plugin_contracts import ShipmentTrackingProvider
+    assert isinstance(plugin, ShipmentTrackingProvider)
