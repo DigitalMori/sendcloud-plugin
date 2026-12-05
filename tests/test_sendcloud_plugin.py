@@ -164,3 +164,37 @@ def test_tracking_hook_and_overlay_are_declared():
     assert plugin.get_backoffice_overlays()[0]["permission"] == "orders:manage"
     from app.core.plugin_contracts import ShipmentTrackingProvider
     assert isinstance(plugin, ShipmentTrackingProvider)
+
+
+def test_parcel_payload_targets_the_chosen_service_point():
+    point = {"provider": "sendcloud", "id": "4711", "name": "Locker"}
+    assert parcel_payload(_order(pickup_point=point), CONFIG)["to_service_point"] == 4711
+    assert "to_service_point" not in parcel_payload(_order(pickup_point=dict(point, provider="other")), CONFIG)
+    assert "to_service_point" not in parcel_payload(_order(), CONFIG)
+
+
+def test_service_points_are_mapped_to_neutral_points():
+    from app.plugins.sendcloud.pickup_points import pickup_points_near
+
+    class Source:
+        def service_points(self, country, postal_code, carrier="", limit=20):
+            return [{"id": 1, "name": "A", "street": "Via Roma", "house_number": "3", "city": "Milano",
+                     "postal_code": "20100", "carrier": "dhl", "distance": 250},
+                    {"id": 2, "is_active": False}, {"name": "no id"}]
+
+    found = pickup_points_near(Source(), "IT", "20100")
+    assert found == [{"id": "1", "carrier": "dhl", "name": "A", "address": "Via Roma 3", "city": "Milano",
+                      "postal_code": "20100", "distance_m": 250}]
+
+
+def test_client_asks_the_service_points_api():
+    seen = {}
+
+    def handler(request):
+        seen["url"] = str(request.url)
+        return httpx.Response(200, json=[{"id": 1}])
+
+    client = SendcloudClient(CONFIG, transport=httpx.MockTransport(handler))
+    assert client.service_points("IT", "20100") == [{"id": 1}]
+    assert seen["url"].startswith("https://servicepoints.sendcloud.sc/api/v2/service-points?")
+    assert "country=it" in seen["url"]

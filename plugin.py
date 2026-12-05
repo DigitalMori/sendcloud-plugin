@@ -4,8 +4,12 @@ from fastapi import APIRouter
 
 from app.core.i18n import N_
 from app.core.plugins import BasePlugin
+from app.repositories.settings import SettingsRepository
 from app.plugins.sendcloud.config import PUBLIC_KEY_KEY, SECRET_KEY_KEY, SENDER_ADDRESS_KEY, SHIPPING_METHOD_KEY
+from app.plugins.sendcloud.client import SendcloudClient
+from app.plugins.sendcloud.config import SendcloudConfig
 from app.plugins.sendcloud.models import SendcloudParcelORM
+from app.plugins.sendcloud.pickup_points import pickup_points_near
 from app.plugins.sendcloud.repository import SendcloudParcelRepository
 from app.plugins.sendcloud.router import MANAGE_PERMISSION, router as sendcloud_router
 
@@ -40,6 +44,14 @@ class SendcloudPlugin(BasePlugin):
             "tracking_code": parcel.tracking_number,
             "tracking_url": parcel.tracking_url or "",
         }
+
+    def get_pickup_points(self, country: str, postal_code: str, session: Any) -> List[Dict[str, Any]]:
+        """Service points near the address, for the checkout's pickup point chooser (none until the keys are set)."""
+        store = SettingsRepository(session).get_settings(1)
+        config = SendcloudConfig.from_settings(getattr(store, "extra_settings", None) or {})
+        if not config.configured:
+            return []
+        return pickup_points_near(SendcloudClient(config), country, postal_code)
 
     def get_extra_settings_schema(self) -> List[Dict[str, Any]]:
         return [

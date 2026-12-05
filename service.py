@@ -8,6 +8,7 @@ from app.plugins.sendcloud.client import SendcloudAPIError, SendcloudClient
 from app.plugins.sendcloud.config import SendcloudConfig
 from app.plugins.sendcloud.errors import SendcloudNotConfiguredError, SendcloudParcelError, SendcloudParcelNotFoundError
 from app.plugins.sendcloud.models import SendcloudParcelORM
+from app.plugins.sendcloud.pickup_points import service_point_id
 from app.plugins.sendcloud.repository import SendcloudParcelRepository
 
 logger = logging.getLogger(__name__)
@@ -38,6 +39,9 @@ def parcel_payload(order: Any, config: SendcloudConfig) -> Dict[str, Any]:
         "request_label": True,
         "shipment": {"id": config.shipping_method_id},
     }
+    service_point = service_point_id(order)
+    if service_point:
+        payload["to_service_point"] = service_point
     if config.sender_address_id:
         payload["sender_address"] = config.sender_address_id
     return payload

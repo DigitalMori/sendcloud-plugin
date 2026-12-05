@@ -3,7 +3,7 @@
 import hashlib
 import hmac
 import logging
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 import httpx
 
@@ -12,6 +12,7 @@ from app.plugins.sendcloud.config import SendcloudConfig
 logger = logging.getLogger(__name__)
 
 SENDCLOUD_API_BASE = "https://panel.sendcloud.sc/api/v2"
+SERVICE_POINTS_API_BASE = "https://servicepoints.sendcloud.sc/api/v2"
 SIGNATURE_HEADER = "Sendcloud-Signature"
 TIMEOUT_SECONDS = 20.0
 
@@ -58,12 +59,12 @@ class SendcloudClient:
             message = None
         return str(message or f"Sendcloud answered {response.status_code}.")
 
-    def _request(self, method: str, path: str, **kwargs: Any) -> Dict[str, Any]:
+    def _request(self, method: str, path: str, base: str = SENDCLOUD_API_BASE, **kwargs: Any) -> Any:
         if not self.is_configured:
             raise SendcloudAPIError("Sendcloud is not configured.")
         try:
             with self._http() as http:
-                response = http.request(method, f"{SENDCLOUD_API_BASE}{path}", **kwargs)
+                response = http.request(method, f"{base}{path}", **kwargs)
         except httpx.HTTPError as exc:
             logger.warning("Sendcloud request failed: %s", exc.__class__.__name__)
             raise SendcloudAPIError("Could not reach Sendcloud.") from exc
@@ -73,6 +74,14 @@ class SendcloudClient:
             return response.json()
         except ValueError as exc:
             raise SendcloudAPIError("Invalid response from Sendcloud.", response.status_code) from exc
+
+    def service_points(self, country: str, postal_code: str, carrier: str = "", limit: int = 20) -> List[Dict[str, Any]]:
+        """Pickup points nearest to a postal code (the service points API answers a bare list)."""
+        params: Dict[str, Any] = {"country": country.lower(), "postal_code": postal_code}
+        if carrier:
+            params["carrier"] = carrier
+        found = self._request("GET", "/service-points", base=SERVICE_POINTS_API_BASE, params=params)
+        return [point for point in found if isinstance(point, dict)][:limit] if isinstance(found, list) else []
 
     def create_parcel(self, parcel: Dict[str, Any]) -> Dict[str, Any]:
         return self._request("POST", "/parcels", json={"parcel": parcel}).get("parcel") or {}

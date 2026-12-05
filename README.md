@@ -18,3 +18,7 @@ The "order shipped" email and the order detail show the carrier and tracking cod
 
 ## Tests
 `pytest app/plugins/sendcloud/tests`
+
+## Pickup points
+
+The plugin answers the core's `get_pickup_points` hook with Sendcloud service points near the customer's postal code, so the checkout can offer a pickup point chooser (lockers, parcel shops). When the customer picked one, the label is bought with `to_service_point`. The shipping method id you configured must be a service-point method of its carrier, otherwise Sendcloud refuses the label.
