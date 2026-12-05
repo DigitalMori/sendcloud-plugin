@@ -21,3 +21,10 @@ def test_webhook_without_a_valid_signature_is_refused(client):
 
 def test_oversized_webhook_is_refused(client):
     assert client.post("/api/v1/plugins/sendcloud/webhook", content=b"x" * (300 * 1024)).status_code in (401, 413)
+
+
+def test_return_label_routes_require_staff(client, customer_headers):
+    assert client.get("/api/v1/plugins/sendcloud/orders/1/returns").status_code in (401, 403)
+    assert client.post("/api/v1/plugins/sendcloud/returns/1/label", headers=customer_headers).status_code == 403
+    assert client.post("/api/v1/plugins/sendcloud/returns/1/label/email", headers=customer_headers).status_code == 403
+    assert client.get("/api/v1/plugins/sendcloud/returns/1/label", headers=customer_headers).status_code == 403

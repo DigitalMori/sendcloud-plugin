@@ -12,6 +12,7 @@ from app.plugins.sendcloud.config import SendcloudConfig
 logger = logging.getLogger(__name__)
 
 SENDCLOUD_API_BASE = "https://panel.sendcloud.sc/api/v2"
+SENDCLOUD_V3_BASE = "https://panel.sendcloud.sc/api/v3"
 SERVICE_POINTS_API_BASE = "https://servicepoints.sendcloud.sc/api/v2"
 SIGNATURE_HEADER = "Sendcloud-Signature"
 TIMEOUT_SECONDS = 20.0
@@ -53,8 +54,14 @@ class SendcloudClient:
     @staticmethod
     def _error_message(response: httpx.Response) -> str:
         try:
-            error = response.json().get("error") or {}
-            message = error.get("message") if isinstance(error, dict) else str(error)
+            body = response.json()
+            errors = body.get("errors") if isinstance(body, dict) else None  # API v3: a list of errors
+            if isinstance(errors, list) and errors and isinstance(errors[0], dict):
+                first = errors[0]
+                message = first.get("detail") or first.get("message") or first.get("title")
+            else:
+                error = (body.get("error") if isinstance(body, dict) else None) or {}
+                message = error.get("message") if isinstance(error, dict) else str(error)
         except ValueError:
             message = None
         return str(message or f"Sendcloud answered {response.status_code}.")
@@ -88,6 +95,16 @@ class SendcloudClient:
         found = self._request("GET", "/shipping_methods", params={"to_country": to_country.upper()})
         methods = found.get("shipping_methods") if isinstance(found, dict) else None
         return [m for m in methods if isinstance(m, dict)] if isinstance(methods, list) else []
+
+    def create_return(self, body: Dict[str, Any]) -> Dict[str, Any]:
+        """Announce a return now (the synchronous endpoint waits for the carrier): ``return_id`` and ``parcel_id``."""
+        found = self._request("POST", "/returns/announce-synchronously", base=SENDCLOUD_V3_BASE, json=body)
+        return found if isinstance(found, dict) else {}
+
+    def get_return(self, return_id: int) -> Dict[str, Any]:
+        """The return with its tracking and label links (empty until the carrier announced it)."""
+        found = self._request("GET", f"/returns/{int(return_id)}", base=SENDCLOUD_V3_BASE)
+        return found if isinstance(found, dict) else {}
 
     def create_parcel(self, parcel: Dict[str, Any]) -> Dict[str, Any]:
         return self._request("POST", "/parcels", json={"parcel": parcel}).get("parcel") or {}

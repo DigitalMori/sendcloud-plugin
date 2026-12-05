@@ -1,0 +1,101 @@
+{# Sendcloud: return labels panel in the order detail modal (one row per return of the order). #}
+<script nonce="{{ script_nonce() }}">
+(function sendcloudReturnPanel() {
+  'use strict';
+  var BASE = '/api/v1/plugins/sendcloud/';
+  var T = {
+    title: {{ _('Return labels') | tojson }},
+    create: {{ _('Create return label') | tojson }},
+    download: {{ _('Download label') | tojson }},
+    send: {{ _('Email label again') | tojson }},
+    emailed: {{ _('Emailed to the customer') | tojson }},
+    notEmailed: {{ _('Not emailed') | tojson }},
+    tracking: {{ _('Tracking') | tojson }},
+    created: {{ _('Return label created.') | tojson }},
+    sent: {{ _('Return label emailed.') | tojson }},
+    notSent: {{ _('The label could not be emailed.') | tojson }},
+    error: {{ _('Sendcloud request failed.') | tojson }}
+  };
+
+  function el(tag, cls, text) {
+    var node = document.createElement(tag);
+    if (cls) node.className = cls;
+    if (text !== undefined) node.textContent = text;
+    return node;
+  }
+
+  function button(label, onClick) {
+    var b = el('button', 'zen-btn zen-btn-ghost text-xs px-3 py-1.5 rounded-xl cursor-pointer', label);
+    b.type = 'button';
+    b.addEventListener('click', onClick);
+    return b;
+  }
+
+  function notify(message, ok) {
+    if (window.ZenUI && ZenUI.toast && ZenUI.toast.show) ZenUI.toast.show(message, ok ? 'success' : 'error');
+  }
+
+  function row(panel, orderId, item) {
+    var line = el('div', 'flex flex-wrap items-center gap-2 py-1');
+    line.appendChild(el('span', 'text-xs font-mono text-slate-200', item.return_number));
+    if (item.has_label) {
+      line.appendChild(el('span', 'text-xs text-slate-300', [item.carrier, T.tracking + ': ' + (item.tracking_number || '—'), item.emailed ? T.emailed : T.notEmailed].filter(Boolean).join(' · ')));
+      if (item.tracking_url && /^https:\/\//i.test(item.tracking_url)) {
+        var link = el('a', 'text-xs text-emerald-400 underline', item.tracking_number || T.tracking);
+        link.href = item.tracking_url; link.target = '_blank'; link.rel = 'noopener noreferrer';
+        line.appendChild(link);
+      }
+      if (item.has_pdf) {
+        var dl = el('a', 'text-xs text-emerald-400 underline', T.download);
+        dl.href = BASE + 'returns/' + item.return_id + '/label'; dl.target = '_blank'; dl.rel = 'noopener';
+        line.appendChild(dl);
+      }
+      line.appendChild(button(T.send, function () { resend(panel, orderId, item.return_id); }));
+    } else if (item.can_create) {
+      line.appendChild(button(T.create, function () { create(panel, orderId, item.return_id); }));
+    }
+    return line;
+  }
+
+  function render(panel, orderId, data) {
+    var items = (data && data.returns) || [];
+    var shown = items.filter(function (i) { return i.has_label || i.can_create; });
+    if (!shown.length) { panel.remove(); return; }
+    panel.replaceChildren(el('div', 'text-xs font-semibold text-slate-200 mb-2', T.title));
+    shown.forEach(function (item) { panel.appendChild(row(panel, orderId, item)); });
+  }
+
+  async function reload(panel, orderId) {
+    var res = await ZenUI.api.request(BASE + 'orders/' + orderId + '/returns', { skipAuthRedirect: true });
+    if (res.ok) render(panel, orderId, res.data);
+  }
+
+  async function create(panel, orderId, returnId) {
+    var res = await ZenUI.api.request(BASE + 'returns/' + returnId + '/label', { method: 'POST' });
+    if (!res.ok) { notify(res.message || T.error, false); return; }
+    notify(res.data && res.data.emailed ? T.created + ' ' + T.sent : T.created + ' ' + T.notSent, !!(res.data && res.data.emailed));
+    reload(panel, orderId);
+  }
+
+  async function resend(panel, orderId, returnId) {
+    var res = await ZenUI.api.request(BASE + 'returns/' + returnId + '/label/email', { method: 'POST' });
+    if (!res.ok) { notify(res.message || T.error, false); return; }
+    notify(res.data && res.data.emailed ? T.sent : T.notSent, !!(res.data && res.data.emailed));
+    reload(panel, orderId);
+  }
+
+  async function mount(marker) {
+    var orderId = marker.getAttribute('data-order-invoices');
+    if (!orderId || marker.parentNode.querySelector('[data-sendcloud-returns="' + orderId + '"]')) return;
+    var panel = el('div', 'pt-2 border-t border-white/10');
+    panel.setAttribute('data-sendcloud-returns', orderId);
+    marker.parentNode.insertBefore(panel, marker.nextSibling);
+    var res = await ZenUI.api.request(BASE + 'orders/' + orderId + '/returns', { skipAuthRedirect: true });
+    if (res.ok) render(panel, orderId, res.data); else panel.remove();
+  }
+
+  new MutationObserver(function () {
+    document.querySelectorAll('[data-order-invoices]').forEach(mount);
+  }).observe(document.body, { childList: true, subtree: true });
+})();
+</script>

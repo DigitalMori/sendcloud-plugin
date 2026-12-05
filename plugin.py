@@ -5,16 +5,17 @@ from fastapi import APIRouter
 from app.core.i18n import N_
 from app.core.plugins import BasePlugin
 from app.repositories.settings import SettingsRepository
-from app.plugins.sendcloud.config import PUBLIC_KEY_KEY, SECRET_KEY_KEY, SENDER_ADDRESS_KEY, SHIPPING_METHOD_KEY, USE_RATES_KEY
+from app.plugins.sendcloud.config import PUBLIC_KEY_KEY, RETURN_ADDRESS_KEY, RETURN_CITY_KEY, RETURN_COUNTRY_KEY, RETURN_NAME_KEY, RETURN_OPTION_KEY, RETURN_POSTAL_CODE_KEY, SECRET_KEY_KEY, SENDER_ADDRESS_KEY, SHIPPING_METHOD_KEY, USE_RATES_KEY
 from app.plugins.sendcloud.client import SendcloudClient
 from app.plugins.sendcloud.config import SendcloudConfig
-from app.plugins.sendcloud.models import SendcloudParcelORM
+from app.plugins.sendcloud.models import SendcloudParcelORM, SendcloudReturnLabelORM
 from app.plugins.sendcloud.pickup_points import pickup_points_near
 from app.plugins.sendcloud.rates import SendcloudRates
 from app.plugins.sendcloud.repository import SendcloudParcelRepository
 from app.plugins.sendcloud.router import MANAGE_PERMISSION, router as sendcloud_router
 
 ORDER_PANEL_TEMPLATE = "sendcloud/templates/order_label_overlay.jinja2"
+RETURN_PANEL_TEMPLATE = "sendcloud/templates/return_label_overlay.jinja2"
 
 
 class SendcloudPlugin(BasePlugin):
@@ -27,13 +28,16 @@ class SendcloudPlugin(BasePlugin):
     author = "ZenShop Team"
 
     def get_models(self) -> List[Any]:
-        return [SendcloudParcelORM]
+        return [SendcloudParcelORM, SendcloudReturnLabelORM]
 
     def get_api_router(self) -> Optional[APIRouter]:
         return sendcloud_router
 
     def get_backoffice_overlays(self) -> List[Dict[str, str]]:
-        return [{"template": ORDER_PANEL_TEMPLATE, "permission": MANAGE_PERMISSION}]
+        return [
+            {"template": ORDER_PANEL_TEMPLATE, "permission": MANAGE_PERMISSION},
+            {"template": RETURN_PANEL_TEMPLATE, "permission": MANAGE_PERMISSION},
+        ]
 
     def get_shipment_tracking(self, order_id: int, session: Any) -> Optional[Dict[str, str]]:
         """Carrier and tracking of the order's parcel, for the "order shipped" email."""
@@ -100,6 +104,48 @@ class SendcloudPlugin(BasePlugin):
                 "type": "text",
                 "default": "",
                 "description": N_("Optional. Numeric ID of the Sendcloud sender address to ship from; empty uses your default."),
+            },
+            {
+                "key": RETURN_OPTION_KEY,
+                "label": N_("Return shipping option code"),
+                "type": "text",
+                "default": "",
+                "description": N_("Optional. Sendcloud shipping option used for return labels (e.g. dpd:return/return). Together with the returns address below it lets staff create a prepaid return label for a customer."),
+            },
+            {
+                "key": RETURN_NAME_KEY,
+                "label": N_("Returns address: name"),
+                "type": "text",
+                "default": "",
+                "description": N_("Name or company that receives returned parcels."),
+            },
+            {
+                "key": RETURN_ADDRESS_KEY,
+                "label": N_("Returns address: street and number"),
+                "type": "text",
+                "default": "",
+                "description": N_("Street and house number where returned parcels are sent."),
+            },
+            {
+                "key": RETURN_POSTAL_CODE_KEY,
+                "label": N_("Returns address: postal code"),
+                "type": "text",
+                "default": "",
+                "description": N_("Postal code of the returns address."),
+            },
+            {
+                "key": RETURN_CITY_KEY,
+                "label": N_("Returns address: city"),
+                "type": "text",
+                "default": "",
+                "description": N_("City of the returns address."),
+            },
+            {
+                "key": RETURN_COUNTRY_KEY,
+                "label": N_("Returns address: country"),
+                "type": "text",
+                "default": "",
+                "description": N_("Two-letter ISO country code of the returns address (e.g. IT)."),
             },
             {
                 "key": USE_RATES_KEY,

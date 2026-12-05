@@ -26,3 +26,14 @@ The plugin answers the core's `get_pickup_points` hook with Sendcloud service po
 ## Checkout rates
 
 Turn on **Use Sendcloud rates at checkout** and the courier fee is the Sendcloud price of the configured shipping method to the customer's country, instead of the store's weight tiers. The free-shipping threshold and store pickup still apply first, and the tiers remain the fallback when Sendcloud does not serve the country or the parcel weight, or cannot be reached. Prices are read from the method's `countries` list (cached for 10 minutes) and must be in the store currency. The fee is computed on the server by the checkout quote, so what the customer sees is what the payment plugin charges.
+
+## Return labels
+
+Staff create a prepaid return label from the order detail (the *Return labels* panel lists the order's returns). The label is bought from the Sendcloud Returns API (v3), stored with its tracking, and emailed to the customer as a PDF attachment in their language; it can be downloaded or emailed again from the same panel.
+
+Setup: besides the API keys, set **Return shipping option code** (a Sendcloud return option such as `dpd:return/return`) and the **Returns address** fields (where parcels come back to).
+
+- Only a return that is still **open** gets a label (afterwards the goods are already back).
+- The announcement uses `POST /api/v3/returns/announce-synchronously`, then reads tracking and label links with `GET /api/v3/returns/{id}`. If the carrier has not issued the label yet, the label is kept and the PDF is fetched on the next download.
+- The parcel weight is the order's weight scaled by the share of units that come back (the plugin has no per-line catalog weight). Customs lines are added only for destinations outside the EU.
+- Not covered: multi-parcel returns, return-reason codes, and customs documents for countries that require more than the parcel lines.

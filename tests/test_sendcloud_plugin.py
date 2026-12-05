@@ -152,8 +152,10 @@ def test_every_visible_string_is_translated(code):
     from pathlib import Path
     root = Path(__file__).resolve().parent.parent
     found = set(re.findall(r'N_\("((?:[^"\\]|\\.)*)"\)', (root / "plugin.py").read_text(encoding="utf-8")))
-    for name in ("service.py", "client.py"):
+    for name in ("service.py", "client.py", "return_labels.py"):
         found |= set(re.findall(r'(?:Error|Violation)\(\s*"((?:[^"\\]|\\.)*)"[,)]', (root / name).read_text(encoding="utf-8")))
+    for name, pattern in (("templates/return_label_overlay.jinja2", r"_\('((?:[^'\\]|\\.)*)'\)"), ("return_label_mail.py", r'\bt\("((?:[^"\\]|\\.)*)"\)')):
+        found |= set(re.findall(pattern, (root / name).read_text(encoding="utf-8")))
     catalog = json.loads((root / "locales" / f"{code}.json").read_text(encoding="utf-8"))
     assert not sorted(s for s in found if s not in catalog)
 
@@ -255,3 +257,184 @@ def test_rates_are_opt_in():
     base = {"sendcloud_api_key": "", "sendcloud_api_secret": "", "sendcloud_shipping_method_id": "8"}
     assert not SendcloudConfig.from_settings(base).use_rates
     assert SendcloudConfig.from_settings({**base, "sendcloud_use_rates": True}).use_rates is True
+
+
+# ---- return labels ----------------------------------------------------------------
+
+from app.plugins.sendcloud.models import SendcloudReturnLabelORM
+from app.plugins.sendcloud.return_label_mail import ReturnLabelMailer
+from app.plugins.sendcloud.return_labels import ReturnLabelService, carrier_of, label_link, return_payload
+
+RETURN_CONFIG = SendcloudConfig(
+    public_key="pub", secret_key="sec", shipping_method_id=8, return_option_code="dpd:return/return",
+    return_name="Zen Returns", return_address="Via Roma 100", return_postal_code="20100", return_city="Milano", return_country="IT",
+)
+
+
+def _return_order(**kw):
+    items = [SimpleNamespace(quantity=2), SimpleNamespace(quantity=2)]
+    return _order(items=items, total_weight=4.0, order_number="ZS-5", base_currency="EUR", **kw)
+
+
+def _record(status="open", quantity=1):
+    line = SimpleNamespace(quantity=quantity, product_name="Mug", sku="M1", unit_amount=9.5)
+    return SimpleNamespace(id=3, order_id=5, return_number="RET-1", status=status, items=[line])
+
+
+def test_return_payload_goes_from_the_customer_to_the_returns_address():
+    body = return_payload(_return_order(), _record(), RETURN_CONFIG)
+    assert body["from_address"] == {"name": "Mario Rossi", "address_line_1": "Via Roma", "house_number": "12/A", "postal_code": "20100",
+                                    "city": "Milano", "country_code": "IT", "email": "m@x.it", "phone_number": "123"}
+    assert body["to_address"]["name"] == "Zen Returns" and body["to_address"]["country_code"] == "IT"
+    assert body["ship_with"] == {"type": "shipping_option_code", "shipping_option_code": "dpd:return/return"}
+    assert body["weight"] == {"value": 1.0, "unit": "kg"}  # 1 of 4 units of a 4 kg order
+    assert body["external_reference"] == "RET-1" and "parcel_items" not in body  # inside the EU
+
+
+def test_customs_lines_are_added_outside_the_eu():
+    body = return_payload(_return_order(shipping_country="ch"), _record(quantity=2), RETURN_CONFIG)
+    assert body["parcel_items"][0]["quantity"] == 2 and body["parcel_items"][0]["price"] == {"value": 9.5, "currency": "EUR"}
+
+
+def test_carrier_and_label_are_read_from_the_return():
+    details = {"shipping_option": {"code": "dpd:return/return"}, "label": {"label_printer": "https://panel.sendcloud.sc/l6", "normal_printer": ["https://panel.sendcloud.sc/a4"]}}
+    assert carrier_of(details) == "dpd" and label_link(details) == "https://panel.sendcloud.sc/l6"
+    assert label_link({"label": {"normal_printer": ["https://panel.sendcloud.sc/a4"]}}) == "https://panel.sendcloud.sc/a4"
+    assert carrier_of({}) is None and label_link({}) is None
+
+
+class FakeLabels:
+    def __init__(self):
+        self.rows = {}
+        self.commits = 0
+
+    def for_return(self, return_id):
+        return self.rows.get(return_id)
+
+    def add(self, row):
+        self.rows[row.return_id] = row
+        return row
+
+    def commit(self):
+        self.commits += 1
+
+
+class FakeReturnClient:
+    def __init__(self, details=None, fail_details=False):
+        self.created, self.details, self.fail_details, self.downloads = [], details, fail_details, []
+
+    def create_return(self, body):
+        self.created.append(body)
+        return {"return_id": 77, "parcel_id": 88, "multi_collo_ids": []}
+
+    def get_return(self, return_id):
+        if self.fail_details:
+            raise SendcloudAPIError("down")
+        return self.details if self.details is not None else {
+            "shipping_option": {"code": "dpd:return/return"}, "tracking_number": "T1", "tracking_url": "https://t.example/T1",
+            "label": {"label_printer": "https://panel.sendcloud.sc/api/v3/parcels/88/documents/label"}}
+
+    def download_label(self, url):
+        self.downloads.append(url)
+        return b"%PDF"
+
+
+class FakeMailer:
+    def __init__(self, fail=False):
+        self.sent, self.fail = [], fail
+
+    def send(self, to, name, return_number, label, pdf, locale):
+        if self.fail:
+            raise RuntimeError("smtp")
+        self.sent.append((to, return_number, pdf))
+
+
+def _return_service(client=None, record=None, mailer=None, config=RETURN_CONFIG, order=None):
+    labels = FakeLabels()
+    record = record or _record()
+    service = ReturnLabelService(client or FakeReturnClient(), config, labels, lambda _id: record, lambda _id: order or _return_order(), mailer)
+    return service, labels
+
+
+def test_creating_a_return_label_stores_tracking_and_is_idempotent():
+    client = FakeReturnClient()
+    service, labels = _return_service(client)
+    label = service.create(3)
+    assert (label.sendcloud_return_id, label.parcel_id, label.carrier, label.tracking_number) == (77, 88, "dpd", "T1")
+    assert service.create(3) is label and len(client.created) == 1
+
+
+def test_only_an_open_return_gets_a_label():
+    service, _ = _return_service(record=_record(status="inspected"))
+    with pytest.raises(SendcloudParcelError, match="open"):
+        service.create(3)
+
+
+def test_an_unconfigured_plugin_cannot_make_return_labels():
+    service, _ = _return_service(config=SendcloudConfig(public_key="pub", secret_key="sec", shipping_method_id=8))
+    with pytest.raises(SendcloudNotConfiguredError):
+        service.create(3)
+
+
+def test_an_order_without_an_address_is_refused():
+    service, _ = _return_service(order=_return_order(shipping_city=""))
+    with pytest.raises(SendcloudParcelError, match="city"):
+        service.create(3)
+
+
+def test_the_label_is_kept_when_the_carrier_details_are_not_ready():
+    client = FakeReturnClient(fail_details=True)
+    service, labels = _return_service(client)
+    label = service.create(3)
+    assert label.sendcloud_return_id == 77 and label.label_url is None
+    client.fail_details = False
+    assert service.pdf(3) == b"%PDF" and label.label_url  # retried on download
+
+
+def test_emailing_sends_the_pdf_once_and_never_raises():
+    mailer = FakeMailer()
+    service, _ = _return_service(mailer=mailer)
+    label = service.create(3)
+    assert service.email(3) is True and mailer.sent == [("m@x.it", "RET-1", b"%PDF")] and label.emailed_at is not None
+    broken, _ = _return_service(mailer=FakeMailer(fail=True))
+    broken.create(3)
+    assert broken.email(3) is False
+    nobody, _ = _return_service(mailer=FakeMailer(), order=_return_order(shipping_email=None))
+    nobody.create(3)
+    assert nobody.email(3) is False
+
+
+def test_the_email_attaches_the_label_and_escapes_the_name():
+    from app.services.email.models import EmailAttachment, EmailMessage
+    sent = []
+    mailer = ReturnLabelMailer(sent.append, EmailMessage, EmailAttachment, "Shop")
+    label = SendcloudReturnLabelORM(tracking_number="T1", tracking_url="https://t.example/T1")
+    mailer.send("m@x.it", "<b>Mario", "RET-1", label, b"%PDF")
+    mail = sent[0]
+    assert mail.attachments[0].filename == "return-RET-1.pdf" and mail.attachments[0].content == b"%PDF"
+    assert "&lt;b&gt;Mario" in mail.body_html and "https://t.example/T1" in mail.body_html
+    unsafe = SendcloudReturnLabelORM(tracking_number="T1", tracking_url="javascript:alert(1)")
+    assert "javascript" not in mailer.build("a@b.it", "x", "RET-2", unsafe, b"").body_html
+
+
+def test_the_client_announces_a_return_on_api_v3_and_reads_v3_errors():
+    seen = []
+
+    def handler(request):
+        seen.append((request.method, str(request.url)))
+        if request.url.path.endswith("announce-synchronously"):
+            return httpx.Response(400, json={"errors": [{"status": "400", "code": "invalid", "detail": "Invalid postal code."}]})
+        return httpx.Response(200, json={"tracking_number": "T1"})
+
+    client = SendcloudClient(CONFIG, transport=httpx.MockTransport(handler))
+    with pytest.raises(SendcloudAPIError, match="Invalid postal code"):
+        client.create_return({"x": 1})
+    assert client.get_return(77) == {"tracking_number": "T1"}
+    assert seen[0] == ("POST", "https://panel.sendcloud.sc/api/v3/returns/announce-synchronously")
+    assert seen[1] == ("GET", "https://panel.sendcloud.sc/api/v3/returns/77")
+
+
+def test_returns_need_the_whole_returns_address():
+    assert RETURN_CONFIG.can_make_returns
+    assert not SendcloudConfig(**{**RETURN_CONFIG.__dict__, "return_country": "ITA"}).can_make_returns
+    assert not SendcloudConfig(**{**RETURN_CONFIG.__dict__, "return_option_code": ""}).can_make_returns
