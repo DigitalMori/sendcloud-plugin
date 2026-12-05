@@ -5,11 +5,12 @@ from fastapi import APIRouter
 from app.core.i18n import N_
 from app.core.plugins import BasePlugin
 from app.repositories.settings import SettingsRepository
-from app.plugins.sendcloud.config import PUBLIC_KEY_KEY, SECRET_KEY_KEY, SENDER_ADDRESS_KEY, SHIPPING_METHOD_KEY
+from app.plugins.sendcloud.config import PUBLIC_KEY_KEY, SECRET_KEY_KEY, SENDER_ADDRESS_KEY, SHIPPING_METHOD_KEY, USE_RATES_KEY
 from app.plugins.sendcloud.client import SendcloudClient
 from app.plugins.sendcloud.config import SendcloudConfig
 from app.plugins.sendcloud.models import SendcloudParcelORM
 from app.plugins.sendcloud.pickup_points import pickup_points_near
+from app.plugins.sendcloud.rates import SendcloudRates
 from app.plugins.sendcloud.repository import SendcloudParcelRepository
 from app.plugins.sendcloud.router import MANAGE_PERMISSION, router as sendcloud_router
 
@@ -53,6 +54,23 @@ class SendcloudPlugin(BasePlugin):
             return []
         return pickup_points_near(SendcloudClient(config), country, postal_code)
 
+    def get_shipping_rate(self, country: str, postal_code: str, weight: float, volume: float, session: Any) -> Optional[Dict[str, Any]]:
+        """The Sendcloud price of the configured shipping method to ``country`` (only when the store opted in)."""
+        store = SettingsRepository(session).get_settings(1)
+        config = SendcloudConfig.from_settings(getattr(store, "extra_settings", None) or {})
+        if not config.can_quote_rates:
+            return None
+        return self._rates_for(config).rate(country, max(float(weight), 0.001))
+
+    def _rates_for(self, config: SendcloudConfig) -> SendcloudRates:
+        """One rate cache per (keys, method), shared by every checkout request of the process."""
+        key = (config.public_key, config.shipping_method_id)
+        cached = getattr(self, "_rates", None)
+        if cached is None or cached[0] != key:
+            cached = (key, SendcloudRates(SendcloudClient(config), config.shipping_method_id))
+            self._rates = cached
+        return cached[1]
+
     def get_extra_settings_schema(self) -> List[Dict[str, Any]]:
         return [
             {
@@ -82,5 +100,12 @@ class SendcloudPlugin(BasePlugin):
                 "type": "text",
                 "default": "",
                 "description": N_("Optional. Numeric ID of the Sendcloud sender address to ship from; empty uses your default."),
+            },
+            {
+                "key": USE_RATES_KEY,
+                "label": N_("Use Sendcloud rates at checkout"),
+                "type": "boolean",
+                "default": False,
+                "description": N_("Charge customers the price of the shipping method above to their country instead of the store's weight tiers (free-shipping threshold and store pickup still apply). The Sendcloud price must be in the store currency."),
             },
         ]

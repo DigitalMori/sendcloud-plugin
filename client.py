@@ -83,6 +83,12 @@ class SendcloudClient:
         found = self._request("GET", "/service-points", base=SERVICE_POINTS_API_BASE, params=params)
         return [point for point in found if isinstance(point, dict)][:limit] if isinstance(found, list) else []
 
+    def shipping_methods(self, to_country: str) -> List[Dict[str, Any]]:
+        """The shipping methods of the account that deliver to ``to_country`` (each lists its price per country)."""
+        found = self._request("GET", "/shipping_methods", params={"to_country": to_country.upper()})
+        methods = found.get("shipping_methods") if isinstance(found, dict) else None
+        return [m for m in methods if isinstance(m, dict)] if isinstance(methods, list) else []
+
     def create_parcel(self, parcel: Dict[str, Any]) -> Dict[str, Any]:
         return self._request("POST", "/parcels", json={"parcel": parcel}).get("parcel") or {}
 

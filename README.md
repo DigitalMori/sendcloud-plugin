@@ -22,3 +22,7 @@ The "order shipped" email and the order detail show the carrier and tracking cod
 ## Pickup points
 
 The plugin answers the core's `get_pickup_points` hook with Sendcloud service points near the customer's postal code, so the checkout can offer a pickup point chooser (lockers, parcel shops). When the customer picked one, the label is bought with `to_service_point`. The shipping method id you configured must be a service-point method of its carrier, otherwise Sendcloud refuses the label.
+
+## Checkout rates
+
+Turn on **Use Sendcloud rates at checkout** and the courier fee is the Sendcloud price of the configured shipping method to the customer's country, instead of the store's weight tiers. The free-shipping threshold and store pickup still apply first, and the tiers remain the fallback when Sendcloud does not serve the country or the parcel weight, or cannot be reached. Prices are read from the method's `countries` list (cached for 10 minutes) and must be in the store currency. The fee is computed on the server by the checkout quote, so what the customer sees is what the payment plugin charges.

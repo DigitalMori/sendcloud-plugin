@@ -21,5 +21,7 @@
   "Cancel parcel": "Cancelar paquete",
   "No label yet.": "Aún no hay etiqueta.",
   "Tracking": "Seguimiento",
-  "Sendcloud request failed.": "Falló la solicitud a Sendcloud."
+  "Sendcloud request failed.": "Falló la solicitud a Sendcloud.",
+  "Use Sendcloud rates at checkout": "Usar las tarifas de Sendcloud en el pago",
+  "Charge customers the price of the shipping method above to their country instead of the store's weight tiers (free-shipping threshold and store pickup still apply). The Sendcloud price must be in the store currency.": "Cobra a los clientes el precio del método de envío indicado arriba a su país en lugar de los tramos de peso de la tienda (el umbral de envío gratuito y la recogida en tienda siguen aplicándose). El precio de Sendcloud debe estar en la moneda de la tienda."
 }

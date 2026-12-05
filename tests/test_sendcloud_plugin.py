@@ -198,3 +198,60 @@ def test_client_asks_the_service_points_api():
     assert client.service_points("IT", "20100") == [{"id": 1}]
     assert seen["url"].startswith("https://servicepoints.sendcloud.sc/api/v2/service-points?")
     assert "country=it" in seen["url"]
+
+
+# ---- checkout rates ---------------------------------------------------------------
+
+from app.plugins.sendcloud.rates import CACHE_SECONDS, SendcloudRates
+
+_METHOD = {"id": 8, "name": "DHL Parcel 0-5kg", "min_weight": "0.001", "max_weight": "5.000",
+           "countries": [{"iso_2": "DE", "price": 6.1}, {"iso_2": "IT", "price": 4.2}]}
+
+
+class _Methods:
+    def __init__(self, methods):
+        self.methods, self.calls = methods, 0
+
+    def shipping_methods(self, to_country):
+        self.calls += 1
+        return self.methods
+
+
+def test_rate_is_the_price_of_the_configured_method_to_the_country():
+    rates = SendcloudRates(_Methods([{"id": 9}, _METHOD]), 8)
+    assert rates.rate("de", 1.0) == {"cost": 6.1, "label": "DHL Parcel 0-5kg"}
+
+
+def test_no_rate_for_other_methods_countries_or_weights():
+    assert SendcloudRates(_Methods([{"id": 9}]), 8).rate("DE", 1.0) is None
+    assert SendcloudRates(_Methods([_METHOD]), 8).rate("FR", 1.0) is None
+    assert SendcloudRates(_Methods([_METHOD]), 8).rate("DE", 7.0) is None
+    assert SendcloudRates(_Methods([dict(_METHOD, countries=[{"iso_2": "DE", "price": "n/a"}])]), 8).rate("DE", 1.0) is None
+
+
+def test_rates_are_cached_per_country_for_a_while():
+    source, now = _Methods([_METHOD]), [0.0]
+    rates = SendcloudRates(source, 8, clock=lambda: now[0])
+    rates.rate("DE", 1.0), rates.rate("DE", 2.0)
+    assert source.calls == 1
+    now[0] = CACHE_SECONDS + 1
+    rates.rate("DE", 1.0)
+    assert source.calls == 2
+
+
+def test_the_client_lists_shipping_methods_of_a_country():
+    seen = {}
+
+    def handler(request):
+        seen["url"] = str(request.url)
+        return httpx.Response(200, json={"shipping_methods": [{"id": 8}, "junk"]})
+
+    client = SendcloudClient(CONFIG, transport=httpx.MockTransport(handler))
+    assert client.shipping_methods("de") == [{"id": 8}]
+    assert seen["url"].startswith("https://panel.sendcloud.sc/api/v2/shipping_methods?") and "to_country=DE" in seen["url"]
+
+
+def test_rates_are_opt_in():
+    base = {"sendcloud_api_key": "", "sendcloud_api_secret": "", "sendcloud_shipping_method_id": "8"}
+    assert not SendcloudConfig.from_settings(base).use_rates
+    assert SendcloudConfig.from_settings({**base, "sendcloud_use_rates": True}).use_rates is True
