@@ -65,6 +65,7 @@ def test_signature_roundtrip():
     assert c.valid_signature(b"{}", sign(b"{}", "sec"))
     assert not c.valid_signature(b"{}", sign(b"{}", "other"))
     assert not c.valid_signature(b"{}", None)
+    assert not c.valid_signature(b"{}", "é")       # non-ASCII text made hmac.compare_digest raise TypeError
 
 
 def test_label_download_refuses_foreign_hosts():

@@ -19,6 +19,12 @@ def test_webhook_without_a_valid_signature_is_refused(client):
     assert forged.status_code == 401
 
 
+def test_webhook_with_a_non_ascii_signature_is_refused_not_a_crash(client):
+    body = b"{}"
+    response = client.post("/api/v1/plugins/sendcloud/webhook", content=body, headers={"Sendcloud-Signature": "é".encode("utf-8")})
+    assert response.status_code == 401
+
+
 def test_oversized_webhook_is_refused(client):
     assert client.post("/api/v1/plugins/sendcloud/webhook", content=b"x" * (300 * 1024)).status_code in (401, 413)
 

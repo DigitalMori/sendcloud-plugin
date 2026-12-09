@@ -7,6 +7,7 @@ from typing import Any, Dict, List, Optional
 
 import httpx
 
+from app.core.security import safe_compare
 from app.plugins.sendcloud.config import SendcloudConfig
 
 logger = logging.getLogger(__name__)
@@ -41,7 +42,7 @@ class SendcloudClient:
     def valid_signature(self, body: bytes, header: Optional[str]) -> bool:
         if not self._config.secret_key or not header:
             return False
-        return hmac.compare_digest(sign(body, self._config.secret_key), header.strip().lower())
+        return safe_compare(header.strip().lower(), sign(body, self._config.secret_key))
 
     def _http(self) -> httpx.Client:
         return httpx.Client(
